@@ -1,22 +1,12 @@
-"""Последовательный запуск всех экспериментов Практики 2 с возможностью возобновления.
+"""Последовательный запуск экспериментов PandaPickCube.
 
-Каждый эксперимент запускается в отдельном процессе (train, затем eval), чтобы
-между запусками освобождалась память GPU. Если файл результатов уже существует,
-соответствующая стадия пропускается.
+Каждая стадия выполняется в отдельном Python-процессе, чтобы освобождать
+ресурсы ускорителя между обучением и оценкой. Логи сохраняются по каждому
+эксперименту; при NaN во время обучения сценарий повторяет запуск, используя
+механизм восстановления из чекпоинта в practice2_experiments.py.
 
-Вывод обучения пишется в logs/<эксперимент>/console_<стадия>.log, а в консоль
-Colab выводятся только компактные строки прогресса (итерация и mean_reward),
-чтобы не перегружать вывод ячейки тысячами строк.
-
-Если среда вернула NaN в награде (ValueError: The rewards returned by the
-environment contain NaN values), обучение автоматически возобновляется из
-последнего сохранённого чекпоинта (см. авто-возобновление в
-practice2_experiments.py).
-
-Пример:
-    python practice2_run_all.py --experiments baseline scale box_target_strong qpos_strong no_floor_strong
+Автор: Виталий Мальцев.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -25,153 +15,216 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-EXPERIMENT_NAMES = [
+AUTHOR = "Виталий Мальцев"
+EXPERIMENT_NAMES = (
     "baseline",
     "scale",
     "box_target_strong",
     "qpos_strong",
     "no_floor_strong",
     "smoke",
-]
+)
+DEFAULT_EXPERIMENTS = EXPERIMENT_NAMES[:-1]
+LOGS_DIR = Path(os.environ.get("P2_LOGS_DIR", "logs"))
+RESULTS_DIR = Path(os.environ.get("P2_RESULTS_DIR", "results"))
+POLL_INTERVAL = 5.0
+NAN_RETRY_DELAY = 3.0
+ITERATION_PATTERN = re.compile(r"Learning iteration (\d+)/(\d+)")
+REWARD_PATTERN = re.compile(r"Mean reward:\\s+([-+]?\d*\.?\d+)")
 
-LOGS_DIR = os.environ.get("P2_LOGS_DIR", "logs")
-RESULTS_DIR = os.environ.get("P2_RESULTS_DIR", "results")
 
-SLEEP_SEC = 5.0
-
-
-def _read_new(log_path: str, pos: int) -> tuple[str, int]:
+def read_new_text(path: Path, offset: int) -> tuple[str, int]:
+    """Читает только добавленную часть файла журнала."""
     try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            f.seek(pos)
-            chunk = f.read()
-            return chunk, f.tell()
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            stream.seek(offset)
+            chunk = stream.read()
+            return chunk, stream.tell()
     except FileNotFoundError:
-        return "", pos
+        return "", offset
 
 
-def _tail(log_path: str, n_lines: int = 40) -> str:
+def read_log_tail(path: Path, line_count: int = 40) -> str:
+    """Возвращает последние строки журнала для диагностики."""
     try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-        return "".join(lines[-n_lines:])
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            return "".join(stream.readlines()[-line_count:])
     except FileNotFoundError:
         return ""
 
 
-def _run_attempt(exp_name: str, stage: str, episodes: int) -> tuple[int, str, float]:
-    cmd = [
+def build_command(experiment: str, stage: str, episodes: int) -> list[str]:
+    return [
         sys.executable,
         "-u",
         "practice2_experiments.py",
         "--experiment",
-        exp_name,
+        experiment,
         "--stage",
         stage,
         "--episodes",
         str(episodes),
     ]
-    log_dir = os.path.join(LOGS_DIR, exp_name)
-    os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, f"console_{stage}.log")
+
+
+def print_training_progress(experiment: str, chunk: str) -> str | None:
+    """Извлекает последнее состояние обучения из очередного фрагмента лога."""
+    iterations = ITERATION_PATTERN.findall(chunk)
+    if not iterations:
+        return None
+    rewards = REWARD_PATTERN.findall(chunk)
+    current, total = iterations[-1]
+    reward = rewards[-1] if rewards else "?"
+    return f"[{experiment}/train] итерация {current}/{total}, mean_reward={reward}"
+
+
+def run_attempt(
+    experiment: str,
+    stage: str,
+    episodes: int,
+) -> tuple[int, Path, float]:
+    """Запускает одну попытку стадии и возвращает код, лог и длительность."""
+    command = build_command(experiment, stage, episodes)
+    log_dir = LOGS_DIR / experiment
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"console_{stage}.log"
 
     print("\n" + "#" * 78, flush=True)
-    print(f"# ЗАПУСК: {' '.join(cmd)}", flush=True)
+    print(f"# ЗАПУСК: {' '.join(command)}", flush=True)
     print(f"# Лог: {log_path}", flush=True)
     print("#" * 78, flush=True)
 
-    started = time.time()
-    start_pos = os.path.getsize(log_path) if os.path.exists(log_path) else 0
-    with open(log_path, "a", encoding="utf-8", errors="replace") as lf:
-        lf.write(
-            f"\n\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\nCMD: {' '.join(cmd)}\n\n"
+    started_at = time.monotonic()
+    offset = log_path.stat().st_size if log_path.exists() else 0
+    with log_path.open("a", encoding="utf-8", errors="replace") as log:
+        log.write(
+            f"\n\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
+            f"CMD: {' '.join(command)}\n\n"
         )
-        lf.flush()
-        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
+        log.flush()
+        process = subprocess.Popen(
+            command,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
 
-        pos = start_pos
-        last_summary = ""
-        last_print = 0.0
-        while proc.poll() is None:
-            time.sleep(SLEEP_SEC)
-            chunk, pos = _read_new(log_path, pos)
-            if stage == "train" and chunk:
-                its = re.findall(r"Learning iteration (\d+)/(\d+)", chunk)
-                mrs = re.findall(r"Mean reward:\s+([-+]?\d*\.?\d+)", chunk)
-                if its:
-                    it_done, it_total = its[-1]
-                    mr = mrs[-1] if mrs else "?"
-                    summary = f"[{exp_name}/train] итерация {it_done}/{it_total}, mean_reward={mr}"
-                    now = time.time()
-                    if summary != last_summary and (now - last_print >= SLEEP_SEC):
-                        print(summary, flush=True)
-                        last_summary = summary
-                        last_print = now
+        last_status = ""
+        last_status_at = 0.0
+        while process.poll() is None:
+            time.sleep(POLL_INTERVAL)
+            chunk, offset = read_new_text(log_path, offset)
+            if stage != "train" or not chunk:
+                continue
 
-        rc = proc.wait()
+            status = print_training_progress(experiment, chunk)
+            now = time.monotonic()
+            if status and status != last_status and now - last_status_at >= POLL_INTERVAL:
+                print(status, flush=True)
+                last_status = status
+                last_status_at = now
 
-    elapsed = time.time() - started
+        return_code = process.wait()
+
+    elapsed = time.monotonic() - started_at
     print(
-        f"\n[run_all] {exp_name} / {stage}: код возврата {rc}, "
+        f"\n[run_all] {experiment} / {stage}: код возврата {return_code}, "
         f"время {elapsed:.1f} с ({elapsed / 60:.1f} мин)",
         flush=True,
     )
-    return rc, log_path, elapsed
+    return return_code, log_path, elapsed
 
 
-def run_stage(exp_name: str, stage: str, episodes: int = 10, max_retries: int = 8) -> None:
-    attempt = 0
-    while True:
-        attempt += 1
-        rc, log_path, _ = _run_attempt(exp_name, stage, episodes)
-        tail = _tail(log_path, 80)
-        if rc == 0:
-            break
-        is_nan = "contain NaN values" in tail or "NaN values" in tail
-        if stage == "train" and is_nan and attempt < max_retries:
+def run_stage(
+    experiment: str,
+    stage: str,
+    episodes: int = 10,
+    max_retries: int = 8,
+) -> None:
+    """Выполняет стадию с повторными попытками при NaN в обучении."""
+    for attempt in range(1, max_retries + 1):
+        return_code, log_path, _ = run_attempt(experiment, stage, episodes)
+        tail = read_log_tail(log_path, 80)
+
+        if return_code == 0:
+            if stage == "eval":
+                print(read_log_tail(log_path, 25), flush=True)
+            return
+
+        contains_nan = "contain NaN values" in tail or "NaN values" in tail
+        if stage == "train" and contains_nan and attempt < max_retries:
             print(
-                f"[run_all] {exp_name}/train: среда вернула NaN (попытка {attempt}/{max_retries}). "
+                f"[run_all] {experiment}/train: среда вернула NaN "
+                f"(попытка {attempt}/{max_retries}). "
                 "Возобновляю обучение из последнего чекпоинта.",
                 flush=True,
             )
-            time.sleep(3)
+            time.sleep(NAN_RETRY_DELAY)
             continue
+
         print(f"--- хвост лога {log_path} ---", flush=True)
         print(tail, flush=True)
-        raise SystemExit(f"Стадия {stage} эксперимента {exp_name} завершилась с ошибкой {rc}")
+        raise SystemExit(
+            f"Стадия {stage} эксперимента {experiment} завершилась "
+            f"с ошибкой {return_code}"
+        )
 
-    if stage == "eval":
-        print(_tail(log_path, 25), flush=True)
+    raise SystemExit(
+        f"Стадия {stage} эксперимента {experiment}: "
+        f"исчерпано число попыток ({max_retries})"
+    )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Запуск всех экспериментов Практики 2")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Последовательный запуск экспериментов Практики 2"
+    )
     parser.add_argument(
         "--experiments",
         nargs="+",
-        default=["baseline", "scale", "box_target_strong", "qpos_strong", "no_floor_strong"],
+        default=list(DEFAULT_EXPERIMENTS),
         choices=sorted(EXPERIMENT_NAMES),
     )
     parser.add_argument("--episodes", type=int, default=10)
-    parser.add_argument("--force", action="store_true", help="Перезапускать даже при наличии результатов")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Перезапускать стадии, даже если JSON-результаты уже существуют",
+    )
     parser.add_argument("--max_retries", type=int, default=8)
     args = parser.parse_args()
+    if args.episodes < 1:
+        parser.error("--episodes должен быть положительным числом")
+    if args.max_retries < 1:
+        parser.error("--max_retries должен быть не меньше 1")
+    return args
 
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    for exp_name in args.experiments:
-        train_json = os.path.join(RESULTS_DIR, f"{exp_name}_train.json")
-        eval_json = os.path.join(RESULTS_DIR, f"{exp_name}_eval.json")
 
-        if args.force or not os.path.exists(train_json):
-            run_stage(exp_name, "train", args.episodes, args.max_retries)
-        else:
-            print(f"[run_all] {exp_name}: train уже готов, пропускаем", flush=True)
+def main() -> None:
+    args = parse_args()
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-        if args.force or not os.path.exists(eval_json):
-            run_stage(exp_name, "eval", args.episodes, args.max_retries)
-        else:
-            print(f"[run_all] {exp_name}: eval уже готов, пропускаем", flush=True)
+    for experiment in args.experiments:
+        train_result = RESULTS_DIR / f"{experiment}_train.json"
+        eval_result = RESULTS_DIR / f"{experiment}_eval.json"
+
+        for stage, result_path in (
+            ("train", train_result),
+            ("eval", eval_result),
+        ):
+            if args.force or not result_path.exists():
+                run_stage(
+                    experiment,
+                    stage,
+                    episodes=args.episodes,
+                    max_retries=args.max_retries,
+                )
+            else:
+                print(
+                    f"[run_all] {experiment}: {stage} уже готов, пропускаем",
+                    flush=True,
+                )
 
     print("\n[run_all] Все эксперименты завершены.", flush=True)
 
