@@ -32,7 +32,7 @@ RESULTS_DIR = Path(os.environ.get("P2_RESULTS_DIR", "results"))
 POLL_INTERVAL = 5.0
 NAN_RETRY_DELAY = 3.0
 ITERATION_PATTERN = re.compile(r"Learning iteration (\d+)/(\d+)")
-REWARD_PATTERN = re.compile(r"Mean reward:\\s+([-+]?\d*\.?\d+)")
+REWARD_PATTERN = re.compile(r"Mean reward:\s+([-+]?\d*\.?\d+)")
 
 
 def read_new_text(path: Path, offset: int) -> tuple[str, int]:
