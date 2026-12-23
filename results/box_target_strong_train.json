@@ -1,0 +1,69 @@
+{
+  "experiment": "box_target_strong",
+  "stage": "train",
+  "env_name": "PandaPickCube",
+  "device": "cuda:0",
+  "num_envs": 4096,
+  "max_iters": 1001,
+  "seed": 1,
+  "overrides": {
+    "reward_config.scales.box_target": 40.0
+  },
+  "code_change": "env_cfg.reward_config.scales.box_target = 40.0",
+  "learning_rate": 0.001,
+  "train_time_sec": 4401.429420471191,
+  "train_time_min": 73.35715700785319,
+  "resumed_from": null,
+  "iterations_run_this_session": 1001,
+  "log_dir": "logs/box_target_strong",
+  "final_checkpoint": "logs/box_target_strong/model_1000.pt",
+  "final_mean_reward": 700.73681640625,
+  "mean_reward_tag": "Train/mean_reward",
+  "reward_scalar_tags": [
+    "Episode/box_target",
+    "Episode/gripper_box",
+    "Episode/no_floor_collision",
+    "Episode/out_of_bounds",
+    "Episode/robot_target_qpos",
+    "Loss/entropy",
+    "Loss/learning_rate",
+    "Loss/surrogate",
+    "Loss/value",
+    "Perf/collection_time",
+    "Perf/learning_time",
+    "Perf/total_fps",
+    "Policy/mean_std",
+    "Train/mean_episode_length",
+    "Train/mean_episode_length/time",
+    "Train/mean_reward",
+    "Train/mean_reward/time"
+  ],
+  "reward_read_info": {
+    "mean_reward": 700.73681640625,
+    "tag": "Train/mean_reward",
+    "all_scalar_tags": [
+      "Episode/box_target",
+      "Episode/gripper_box",
+      "Episode/no_floor_collision",
+      "Episode/out_of_bounds",
+      "Episode/robot_target_qpos",
+      "Loss/entropy",
+      "Loss/learning_rate",
+      "Loss/surrogate",
+      "Loss/value",
+      "Perf/collection_time",
+      "Perf/learning_time",
+      "Perf/total_fps",
+      "Policy/mean_std",
+      "Train/mean_episode_length",
+      "Train/mean_episode_length/time",
+      "Train/mean_reward",
+      "Train/mean_reward/time"
+    ],
+    "files": [
+      "logs/box_target_strong/events.out.tfevents.1797970858.e9bbfc9a5a0b.7473.0"
+    ],
+    "step": 1000,
+    "source_file": "logs/box_target_strong/events.out.tfevents.1797970858.e9bbfc9a5a0b.7473.0"
+  }
+}

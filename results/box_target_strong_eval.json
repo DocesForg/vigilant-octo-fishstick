@@ -1,0 +1,96 @@
+{
+  "experiment": "box_target_strong",
+  "stage": "eval",
+  "env_name": "PandaPickCube",
+  "device": "cuda:0",
+  "checkpoint": "logs/box_target_strong/model_1000.pt",
+  "episodes": 10,
+  "seed": 42,
+  "success_count": 0,
+  "sr": 0.0,
+  "sr_str": "0/10",
+  "grasp_count": 0,
+  "mean_final_pos_err": 0.3553976500324846,
+  "per_episode": [
+    {
+      "episode": 1,
+      "seed": 42,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.030056137591600418,
+      "final_pos_err": 0.22843748235373854
+    },
+    {
+      "episode": 2,
+      "seed": 43,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.029999999329447746,
+      "final_pos_err": 0.3869085481704011
+    },
+    {
+      "episode": 3,
+      "seed": 44,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.030117874965071678,
+      "final_pos_err": 0.4412240592556487
+    },
+    {
+      "episode": 4,
+      "seed": 45,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.03014836646616459,
+      "final_pos_err": 0.37267409250807804
+    },
+    {
+      "episode": 5,
+      "seed": 46,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.03153509274125099,
+      "final_pos_err": 0.31255403820165617
+    },
+    {
+      "episode": 6,
+      "seed": 47,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.029999999329447746,
+      "final_pos_err": 0.2983377979393022
+    },
+    {
+      "episode": 7,
+      "seed": 48,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.03100379928946495,
+      "final_pos_err": 0.31256263572795867
+    },
+    {
+      "episode": 8,
+      "seed": 49,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.030413581058382988,
+      "final_pos_err": 0.4319803330522063
+    },
+    {
+      "episode": 9,
+      "seed": 50,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.030107535421848297,
+      "final_pos_err": 0.38574121087668395
+    },
+    {
+      "episode": 10,
+      "seed": 51,
+      "grasped": false,
+      "success": false,
+      "max_cube_z": 0.029999999329447746,
+      "final_pos_err": 0.38355630223917203
+    }
+  ]
+}
