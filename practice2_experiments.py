@@ -1,5 +1,7 @@
 """Практика 2: эксперименты с конфигурацией обучения PandaPickCube (RSL-RL PPO).
 
+Автор: Виталий Мальцев.
+
 Скрипт запускает обучение и инференс для одного эксперимента и сохраняет
 результаты в JSON. Предназначен для запуска в Google Colab (GPU) или локально
 на машине с CUDA. В Colab обучение идёт через этот скрипт, а не через
@@ -39,6 +41,8 @@ from mujoco_playground import registry, wrapper_torch
 from rsl_rl.runners import OnPolicyRunner
 
 from config import ENV_NAME, build_runner_cfg
+
+AUTHOR = "Виталий Мальцев"
 
 jax.config.update("jax_default_matmul_precision", "highest")
 

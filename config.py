@@ -1,53 +1,68 @@
-"""Общий конфиг среды и RSL-RL для PandaPickCube.
+"""Общие настройки среды PandaPickCube и модели RSL-RL.
 
-Импортируется из train.py и inference.py — изменения здесь
-автоматически применяются к обоим скриптам.
+Конфигурация используется обучением и инференсом, чтобы обе части проекта
+работали с одинаковой архитектурой политики.
+
+Автор: Виталий Мальцев.
 """
+from __future__ import annotations
+
+from typing import Any
 
 from mujoco_playground.config import manipulation_params
 
+AUTHOR = "Виталий Мальцев"
 ENV_NAME = "PandaPickCube"
 
-# Гиперпараметры сети (меняйте здесь)
-ACTOR_HIDDEN_DIMS  = [512, 256, 128]
+ACTOR_HIDDEN_DIMS = [512, 256, 128]
 CRITIC_HIDDEN_DIMS = [512, 256, 128]
-ACTIVATION         = "elu"
-INIT_NOISE_STD     = 1.0
+ACTIVATION = "elu"
+INIT_NOISE_STD = 1.0
 
 
-def build_runner_cfg(obs_size) -> dict:
-    """Строит конфиг OnPolicyRunner для RSL-RL 3.x.
-
-    Args:
-        obs_size: raw_env.observation_size — int или dict (асимметричные obs).
-
-    Returns:
-        Словарь, готовый для передачи в OnPolicyRunner(..., train_cfg=...).
-    """
-    cfg = manipulation_params.rsl_rl_config(ENV_NAME).to_dict()
-
-    # Конвертируем старый формат playground (ключ «policy») в RSL-RL 3.x
-    # (отдельные ключи «actor» и «critic» с полем class_name).
-    print(f"{cfg=}")
-    policy = cfg.pop("policy", {})
-    cfg["actor"] = {
+def _build_network_config() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Формирует конфигурации актёра и критика."""
+    actor = {
         "class_name": "rsl_rl.models.mlp_model.MLPModel",
-        "hidden_dims": ACTOR_HIDDEN_DIMS,
+        "hidden_dims": list(ACTOR_HIDDEN_DIMS),
         "activation": ACTIVATION,
         "distribution_cfg": {
             "class_name": "rsl_rl.modules.distribution.GaussianDistribution",
             "init_std": INIT_NOISE_STD,
         },
     }
-    cfg["critic"] = {
+    critic = {
         "class_name": "rsl_rl.models.mlp_model.MLPModel",
-        "hidden_dims": CRITIC_HIDDEN_DIMS,
+        "hidden_dims": list(CRITIC_HIDDEN_DIMS),
         "activation": ACTIVATION,
     }
+    return actor, critic
 
-    if isinstance(obs_size, dict):
-        cfg["obs_groups"] = {"actor": ["state"], "critic": ["privileged_state"]}
-    else:
-        cfg["obs_groups"] = {"actor": ["state"], "critic": ["state"]}
-    print(f"{cfg=}")
-    return cfg
+
+def _configure_observation_groups(config: dict[str, Any], obs_size: Any) -> None:
+    """Назначает группы наблюдений с учётом формата среды."""
+    critic_group = "privileged_state" if isinstance(obs_size, dict) else "state"
+    config["obs_groups"] = {
+        "actor": ["state"],
+        "critic": [critic_group],
+    }
+
+
+def build_runner_cfg(obs_size: Any) -> dict[str, Any]:
+    """Строит словарь OnPolicyRunner для RSL-RL 3.x.
+
+    Args:
+        obs_size: raw_env.observation_size — целое число или словарь
+            для среды с асимметричными наблюдениями.
+
+    Returns:
+        Конфигурация, совместимая с OnPolicyRunner.
+    """
+    config = manipulation_params.rsl_rl_config(ENV_NAME).to_dict()
+    config.pop("policy", None)
+
+    actor, critic = _build_network_config()
+    config["actor"] = actor
+    config["critic"] = critic
+    _configure_observation_groups(config, obs_size)
+    return config
