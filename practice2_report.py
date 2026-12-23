@@ -1,17 +1,27 @@
-"""Сводка результатов Практики 2: таблица наблюдений и дельты относительно baseline."""
+"""Формирование сводного отчёта по экспериментам PandaPickCube.
 
+Модуль читает JSON-результаты обучения и оценки, рассчитывает отклонения
+от baseline и сохраняет сводку в Markdown и JSON.
+
+Автор: Виталий Мальцев.
+"""
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+from typing import Any
 
-RESULTS_DIR = os.environ.get("P2_RESULTS_DIR", "results")
+AUTHOR = "Виталий Мальцев"
+RESULTS_DIR = Path(os.environ.get("P2_RESULTS_DIR", "results"))
 
-ORDER = ["baseline", "scale", "box_target_strong", "qpos_strong", "no_floor_strong", "smoke"]
-
-EXPERIMENTS = {
+EXPERIMENTS: dict[str, dict[str, Any]] = {
     "baseline": {"code_change": "—", "num_envs": 4096, "max_iters": 1001},
-    "scale": {"code_change": "MAX_ITERS = 500 (вместо 1001)", "num_envs": 4096, "max_iters": 500},
+    "scale": {
+        "code_change": "MAX_ITERS = 500 (вместо 1001)",
+        "num_envs": 4096,
+        "max_iters": 500,
+    },
     "box_target_strong": {
         "code_change": "env_cfg.reward_config.scales.box_target = 40.0",
         "num_envs": 4096,
@@ -27,87 +37,134 @@ EXPERIMENTS = {
         "num_envs": 4096,
         "max_iters": 1001,
     },
-    "smoke": {"code_change": "smoke test: NUM_ENVS=4096, MAX_ITERS=3", "num_envs": 4096, "max_iters": 3},
+    "smoke": {
+        "code_change": "smoke test: NUM_ENVS=4096, MAX_ITERS=3",
+        "num_envs": 4096,
+        "max_iters": 3,
+    },
 }
+EXPERIMENT_ORDER = tuple(EXPERIMENTS)
 
 
-def load_json(path: str):
-    if not os.path.exists(path):
+def read_json(path: Path) -> dict[str, Any] | None:
+    """Возвращает JSON-объект или None, если файл отсутствует."""
+    if not path.is_file():
         return None
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    with path.open("r", encoding="utf-8") as source:
+        payload = json.load(source)
+    if not isinstance(payload, dict):
+        raise ValueError(f"Ожидался JSON-объект в файле: {path}")
+    return payload
+
+
+def load_experiment_row(name: str) -> dict[str, Any] | None:
+    """Объединяет данные train/eval для одного эксперимента."""
+    train = read_json(RESULTS_DIR / f"{name}_train.json")
+    evaluation = read_json(RESULTS_DIR / f"{name}_eval.json")
+    if train is None and evaluation is None:
+        return None
+
+    defaults = EXPERIMENTS[name]
+    training = train or {}
+    evaluated = evaluation or {}
+    return {
+        "experiment": name,
+        "code_change": training.get("code_change", defaults["code_change"]),
+        "num_envs": training.get("num_envs", defaults["num_envs"]),
+        "max_iters": training.get("max_iters", defaults["max_iters"]),
+        "learning_rate": training.get("learning_rate"),
+        "mean_reward": training.get("final_mean_reward"),
+        "train_time_min": training.get("train_time_min"),
+        "sr": evaluated.get("sr"),
+        "sr_str": evaluated.get("sr_str"),
+        "grasp_count": evaluated.get("grasp_count"),
+        "mean_final_pos_err": evaluated.get("mean_final_pos_err"),
+        "checkpoint": training.get("final_checkpoint"),
+    }
+
+
+def add_baseline_deltas(rows: list[dict[str, Any]]) -> None:
+    """Добавляет разницы метрик относительно baseline прямо в строки."""
+    baseline = next(
+        (row for row in rows if row["experiment"] == "baseline"),
+        None,
+    )
+    for row in rows:
+        base_reward = baseline.get("mean_reward") if baseline else None
+        reward = row["mean_reward"]
+        row["delta_mean_reward"] = (
+            reward - base_reward
+            if reward is not None and base_reward is not None
+            else None
+        )
+
+        base_sr = baseline.get("sr") if baseline else None
+        sr = row["sr"]
+        row["delta_sr"] = (
+            sr - base_sr if sr is not None and base_sr is not None else None
+        )
+
+
+def _number(value: Any, digits: int = 2, signed: bool = False) -> str:
+    if value is None:
+        return "—"
+    return f"{value:+.{digits}f}" if signed else f"{value:.{digits}f}"
+
+
+def render_markdown(rows: list[dict[str, Any]]) -> str:
+    """Преобразует строки отчёта в Markdown-таблицу."""
+    lines = [
+        "| Эксперимент | Изменения в коде | mean_reward | Δ mean_reward | SR | Δ SR | Время, мин |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for row in rows:
+        delta_sr = row["delta_sr"]
+        sr_delta_text = "—" if delta_sr is None else f"{delta_sr:+.2f}"
+        lines.append(
+            "| {name} | {change} | {reward} | {delta_reward} | {sr} | {delta_sr} | {minutes} |".format(
+                name=row["experiment"],
+                change=row["code_change"] or "—",
+                reward=_number(row["mean_reward"]),
+                delta_reward=_number(row["delta_mean_reward"], signed=True),
+                sr=row["sr_str"] or "—",
+                delta_sr=sr_delta_text,
+                minutes=_number(row["train_time_min"], digits=1),
+            )
+        )
+    return "\n".join(lines)
+
+
+def build_report() -> list[dict[str, Any]]:
+    """Собирает доступные результаты и рассчитывает baseline-дельты."""
+    rows = [
+        row
+        for name in EXPERIMENT_ORDER
+        if (row := load_experiment_row(name)) is not None
+    ]
+    add_baseline_deltas(rows)
+    return rows
+
+
+def save_report(rows: list[dict[str, Any]]) -> tuple[Path, Path]:
+    """Сохраняет Markdown- и JSON-представления сводки."""
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    markdown_path = RESULTS_DIR / "summary.md"
+    json_path = RESULTS_DIR / "summary.json"
+
+    markdown_path.write_text(render_markdown(rows) + "\n", encoding="utf-8")
+    json_path.write_text(
+        json.dumps(rows, indent=2, ensure_ascii=False, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return markdown_path, json_path
 
 
 def main() -> None:
-    rows = []
-    baseline = None
-    for exp in ORDER:
-        if exp not in EXPERIMENTS:
-            continue
-        train = load_json(os.path.join(RESULTS_DIR, f"{exp}_train.json"))
-        ev = load_json(os.path.join(RESULTS_DIR, f"{exp}_eval.json"))
-        if not train and not ev:
-            continue
-        row = {
-            "experiment": exp,
-            "code_change": (train or {}).get("code_change", EXPERIMENTS[exp].get("code_change")),
-            "num_envs": (train or {}).get("num_envs", EXPERIMENTS[exp]["num_envs"]),
-            "max_iters": (train or {}).get("max_iters", EXPERIMENTS[exp]["max_iters"]),
-            "learning_rate": (train or {}).get("learning_rate"),
-            "mean_reward": (train or {}).get("final_mean_reward"),
-            "train_time_min": (train or {}).get("train_time_min"),
-            "sr": (ev or {}).get("sr"),
-            "sr_str": (ev or {}).get("sr_str"),
-            "grasp_count": (ev or {}).get("grasp_count"),
-            "mean_final_pos_err": (ev or {}).get("mean_final_pos_err"),
-            "checkpoint": (train or {}).get("final_checkpoint"),
-        }
-        if exp == "baseline":
-            baseline = row
-        rows.append(row)
-
-    for row in rows:
-        if baseline and baseline["mean_reward"] is not None and row["mean_reward"] is not None:
-            row["delta_mean_reward"] = row["mean_reward"] - baseline["mean_reward"]
-        else:
-            row["delta_mean_reward"] = None
-        if baseline and baseline["sr"] is not None and row["sr"] is not None:
-            row["delta_sr"] = row["sr"] - baseline["sr"]
-        else:
-            row["delta_sr"] = None
-
-    header = (
-        "| Эксперимент | Изменения в коде | mean_reward | Δ mean_reward | SR | Δ SR | Время, мин |"
-    )
-    sep = "|---|---|---:|---:|---:|---:|---:|"
-    lines = [header, sep]
-    for row in rows:
-        mr = row["mean_reward"]
-        d_mr = row["delta_mean_reward"]
-        sr = row["sr_str"] if row["sr_str"] else "—"
-        d_sr = row["delta_sr"]
-        d_sr_str = "—" if d_sr is None else (f"{d_sr:+.2f}" if isinstance(d_sr, float) else str(d_sr))
-        lines.append(
-            "| {exp} | {code} | {mr} | {dmr} | {sr} | {dsr} | {t} |".format(
-                exp=row["experiment"],
-                code=row["code_change"] or "—",
-                mr="—" if mr is None else f"{mr:.2f}",
-                dmr="—" if d_mr is None else f"{d_mr:+.2f}",
-                sr=sr,
-                dsr=d_sr_str,
-                t="—" if row["train_time_min"] is None else f"{row['train_time_min']:.1f}",
-            )
-        )
-
-    table = "\n".join(lines)
-    print(table, flush=True)
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    with open(os.path.join(RESULTS_DIR, "summary.md"), "w", encoding="utf-8") as f:
-        f.write(table + "\n")
-    with open(os.path.join(RESULTS_DIR, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump(rows, f, indent=2, ensure_ascii=False, default=str)
-    print(f"\nСохранено: {os.path.join(RESULTS_DIR, 'summary.md')}", flush=True)
-    print(f"Сохранено: {os.path.join(RESULTS_DIR, 'summary.json')}", flush=True)
+    rows = build_report()
+    markdown_path, json_path = save_report(rows)
+    print(render_markdown(rows), flush=True)
+    print(f"\nСохранено: {markdown_path}", flush=True)
+    print(f"Сохранено: {json_path}", flush=True)
 
 
 if __name__ == "__main__":
